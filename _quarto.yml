@@ -2,14 +2,23 @@ project:
   type: book
 
 book:
-  title: "Code_paper_ED"
-  author: "Norah Jones"
-  date: "28/11/2026"
+  title: "Unravelling four decades of debt-driven extinctions on reservoir forest islands in Central Amazonia"
+  author:
+    - name: Ivana Cardoso
+      orcid: 0000-0003-2662-6426
+      email: ivanawaters@gmail.com
+    - name: Igor Luis Kaefer
+      orcid: 0000-0001-6515-0278
+    - name: Marco Aurélio-Silva
+      orcid: 0009-0005-8961-3878
+    - name: Carlos A. Peres
+      orcid: 0000-0002-1588-8765
+    - name: Anderson S. Bueno
+      orcid: 0001-7416-6626
+  date: "11/28/2026"
   chapters:
     - index.qmd
-    - intro.qmd
-    - summary.qmd
-    - references.qmd
+    - Rcode.qmd
 
 bibliography: references.bib
 

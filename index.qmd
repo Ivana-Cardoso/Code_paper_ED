@@ -1,9 +1,25 @@
-# Preface {.unnumbered}
+# Introduction
 
-This is a Quarto book.
+This document covers the analyses used in the paper *Unravelling four decades of debt-driven extinctions on reservoir forest islands in Central Amazonia*, submitted to the journal [Proceedings of the Royal Society B](https://royalsocietypublishing.org/rspb).
 
-To learn more about Quarto books visit <https://quarto.org/docs/books>.
+The goal of this study was:
 
-```{r}
-1 + 1
-```
+- To examine which islands had already paid their extinction debt and the timeline to debt repayment, and which islands are still burdened with an extinction debt and how long this may take to be repaid depending on island area.
+
+In this study, we sampled understorey birds on forest islands created by a major dam in the Central Amazon, during five post-isolation periods spanning 23 to 37 years after isolation (2010, 2015, 2016, 2023, 2024). These variable-sized islands (0.63 to 1,817 ha) were formed simultaneously and are now surrounded by a vast aquatic matrix that is hostile for most terrestrial species, potentially intensifying the processes underlying ecosystem decay.
+
+![Figure 1. (a) Location of the study area in Brazilian Amazonia, indicated by a black rectangle. (b) Extent of the Balbina Hydroelectric Reservoir (in white) and boundaries of the Uatumã Biological Reserve. (c) The 41 islands sampled across the five sampling periods (2010, 2015, 2016, 2023, 2024) and the continuous forest sites; island IDs are listed on Table S1. (d) Aerial view of islands in the study area (photo credit: Eduardo M. Venticinque). (e) Dead trees rising above the water surface that surrounds the islands (photo credit: withheld for anonymised review).](Fig1.png)
+
+You can find all the analyses used on this manuscript [here](Rcode.qmd), and on the left sidebar.
+
+
+## Data Access
+
+All data used in this paper are available in the supplementary material for the review process and will be made publicly available upon publication of the paper. It can also be found at: <https://github.com/Ivana-Cardoso/Code_paper_ED>.
+
+## Attribution
+
+If you need any clarification or are interested in the project, please contact:
+
+Ivana Cardoso (ivanawaters\@gmail.com)\
+PhD student, Instituto Nacional de Pesquisas da Amazônia

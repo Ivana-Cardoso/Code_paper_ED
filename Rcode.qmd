@@ -1,0 +1,1048 @@
+---
+title: "R code"
+---
+
+The R code used for the analyses presented in this manuscript follows the order outlined below:
+
+0.  Setup
+1.  Data organization
+2.  Step 1: Rarefaction (continuous forest, PDBFF vs. Balbina)
+3.  Step 2: Estimate initial richness (S₀)
+4.  Step 3: Species richness per sampling period
+5.  Step 4: Extinction debt model (negative exponential)
+6.  Model outputs and figures
+7.  Generalized linear models (GLMs)
+8.  Species–area relationships (SARs) per year
+9.  Summary statistics
+10. Time required to pay 99% of the extinction debt
+
+## 0. Setup {.unnumbered}
+
+```{r, output = FALSE}
+# Clean environment
+rm(list = ls())
+gc()
+options(scipen = 999)
+set.seed(13)
+
+# Load packages
+library(tidyr)
+library(dplyr)
+library(iNEXT)
+library(ggplot2)
+library(nlme)
+library(tidyverse)
+library(patchwork)
+library(MASS)
+library(DHARMa)
+library(MuMIn)
+```
+
+## 1. Organize data {.unnumbered}
+
+```{r}
+# Import data: islands x species
+Dataset1_comm <- read.csv("comm_dataset1.csv", header = TRUE) # 2010-2011 data
+Dataset2_comm <- read.csv("comm_dataset2.csv", header = TRUE) # 2015-2016 data
+Dataset3_comm <- read.csv("comm_dataset3.csv", header = TRUE) # 2023-2024 data
+
+# Import data: islands x environmental variables
+Dataset1_env <- read.csv("environment_dataset1.csv", header = TRUE) # 2010-2011 data
+Dataset2_env <- read.csv("environment_dataset2.csv", header = TRUE) # 2015-2016 data
+Dataset3_env <- read.csv("environment_dataset3.csv", header = TRUE) # 2023-2024 data
+```
+
+Below, we will organize the data for continuous forests only, retaining only the species recorded at continuous forest sampling points.
+
+```{r}
+Dataset1_comm_CF <- Dataset1_comm[c(12:14), ]
+Dataset1_comm_CF <- bind_cols(
+  Dataset1_comm_CF[, 1:7],
+  Dataset1_comm_CF[, 8:104] %>%
+    dplyr::select(where(~ sum(.x, na.rm = TRUE) > 0)))
+
+Dataset2_comm_CF <- Dataset2_comm[c(13:22), ]
+Dataset2_comm_CF <- bind_cols(
+  Dataset2_comm_CF[, 1:7],
+  Dataset2_comm_CF[, 8:136] %>%
+    dplyr::select(where(~ sum(.x, na.rm = TRUE) > 0)))
+
+Dataset3_comm_CF <- Dataset3_comm[c(13:22), ]
+Dataset3_comm_CF <- bind_cols(
+  Dataset3_comm_CF[, 1:7],
+  Dataset3_comm_CF[, 8:120] %>%
+    dplyr::select(where(~ sum(.x, na.rm = TRUE) > 0)))
+
+# Mean species richness across continuous forest sites
+mean(c(
+  vegan::specnumber(Dataset1_comm_CF[, -c(1:7)]),
+  vegan::specnumber(Dataset2_comm_CF[, -c(1:6)]),
+  vegan::specnumber(Dataset3_comm_CF[, -c(1:6)])))
+```
+
+```{r, output=FALSE}
+# Combine the three datasets
+Balbina_CF <- bind_rows(Dataset1_comm_CF, Dataset2_comm_CF, Dataset3_comm_CF)
+Balbina_CF[is.na(Balbina_CF)] <- 0
+Balbina_CF <- Balbina_CF[, c(2, 8:115)]
+Balbina_CF$Local <- as.factor(Balbina_CF$Local)
+
+# Sum abundances per site
+colnames(Balbina_CF)[1] <- "site"
+col_sp <- colnames(Balbina_CF)[2:109]
+Balbina_CF <- Balbina_CF %>%
+  group_by(site) %>%
+  summarise(
+    across(all_of(col_sp), sum, na.rm = TRUE),
+    .groups = "drop")
+
+# Sum abundances across all continuous forest sites
+Balbina_CF_all <- Balbina_CF %>%
+  summarise(
+    site = "Balbina_CF",
+    across(-site, sum, na.rm = TRUE))
+```
+
+Below, we will organize the data for forest islands only, retaining only the species recorded at island sampling points. We will start with the 2010–2011 data, when three islands were sampled using more than one mist-net line, and two others were sampled in more than one year. In these cases, we calculated the mean across mist-net lines.
+
+### Dataset 1 (2010-2011) {.unnumbered}
+```{r}
+# Keep only the islands (drop empty species columns)
+Dataset1_comm_islands <- Dataset1_comm[-c(12:14), ]
+Dataset1_comm_islands <- bind_cols(
+  Dataset1_comm_islands[, 1:7],
+  Dataset1_comm_islands[, 8:104] %>%
+    dplyr::select(where(~ sum(.x, na.rm = TRUE) > 0)))
+
+# Add island area
+Dataset1_comm_islands <- Dataset1_comm_islands %>%
+  left_join(Dataset1_env %>% dplyr::select(Local, area),
+            by = "Local")
+Dataset1_comm_islands <- Dataset1_comm_islands[, c(1:3, 85, 4:84)]
+Dataset1_comm_islands$area[c(10, 11)] <- Dataset1_env$area[25]
+Dataset1_comm_islands$area[c(14, 15)] <- Dataset1_env$area[10]
+Dataset1_comm_islands$area[c(16, 17)] <- Dataset1_env$area[22]
+
+# Islands with several transects (to be averaged per island)
+plots_mean   <- c("Beco_do_catitu", "Gaviao_real", "Martelo")
+plots_mean_2 <- c("Panema", "Sapupara")
+ilhas_media  <- c(plots_mean, plots_mean_2)
+
+# Mean of transects within each island
+media_por_ilha <- function(dados, ilhas) {
+  dados %>%
+    filter(ilha %in% ilhas) %>%
+    group_by(ilha) %>%
+    summarise(across(1:8, first),
+              across(9:last_col(), ~ mean(.x, na.rm = TRUE)),
+              .groups = "drop")
+}
+
+island_mean   <- media_por_ilha(Dataset1_comm_islands, plots_mean)
+island_mean_2 <- media_por_ilha(Dataset1_comm_islands, plots_mean_2)
+
+# Islands kept as they are (sampled once, one row)
+parte_resto <- Dataset1_comm_islands %>%
+  filter(!ilha %in% ilhas_media)
+
+# Combine all; round up species columns only
+Dataset1_comm_islands <- bind_rows(island_mean, island_mean_2, parte_resto) %>%
+  mutate(across(9:last_col(), ~ ceiling(.x)))
+
+# Fix island name
+Dataset1_comm_islands <- Dataset1_comm_islands %>%
+  mutate(
+    ilha     = if_else(ilha == "Beco_do_catitu", "Beco_do_Catitu", ilha),
+    Ilha_Ano = if_else(ilha == "Beco_do_Catitu", "Beco_do_Catitu_B_2010", Ilha_Ano),
+    Local    = if_else(ilha == "Beco_do_Catitu", "Beco_do_Catitu_B", Local)
+  )
+
+nrow(Dataset1_comm_islands)
+n_distinct(Dataset1_comm_islands$ilha)
+```
+
+### Dataset 2 (2015-2016) {.unnumbered}
+```{r}
+Dataset2_comm_islands <- Dataset2_comm[-c(13:22), ]
+Dataset2_comm_islands <- bind_cols(
+  Dataset2_comm_islands[, 1:6],
+  Dataset2_comm_islands[, 7:136] %>%
+    dplyr::select(where(~ sum(.x, na.rm = TRUE) > 0)))
+
+colnames(Dataset2_env)[1] <- "Local"
+Dataset2_comm_islands <- Dataset2_comm_islands %>%
+  left_join(Dataset2_env %>% dplyr::select(Local, area),
+            by = "Local")
+Dataset2_comm_islands <- Dataset2_comm_islands[, c(1:2, 116, 3:115)]
+```
+
+### Dataset 3 (2023-2024) {.unnumbered}
+```{r}
+Dataset3_comm_islands <- Dataset3_comm[-c(13:22), ]
+Dataset3_comm_islands <- bind_cols(
+  Dataset3_comm_islands[, 1:6],
+  Dataset3_comm_islands[, 7:120] %>%
+    dplyr::select(where(~ sum(.x, na.rm = TRUE) > 0)))
+
+colnames(Dataset3_env)[1] <- "Local"
+Dataset3_comm_islands <- Dataset3_comm_islands %>%
+  left_join(Dataset3_env %>% dplyr::select(Local, area),
+            by = "Local")
+Dataset3_comm_islands <- Dataset3_comm_islands[, c(1:2, 96, 3:95)]
+```
+
+```{r}
+# Combine all islands
+Balbina_islands <- bind_rows(Dataset1_comm_islands, Dataset2_comm_islands, Dataset3_comm_islands)
+Balbina_islands$ilha[20:149] <- Balbina_islands$Local[20:149]
+Balbina_islands <- as.data.frame(Balbina_islands)
+Balbina_islands[is.na(Balbina_islands)] <- 0
+
+# Observed richness per island
+Balbina_islands$obs.richness <- vegan::specnumber(Balbina_islands[, 9:151])
+```
+
+## 2. Step 1: Rarefaction (continuous forest, BDFFP vs. Balbina) {.unnumbered}
+
+If the sampling effort were the same, how many species would there be in the continuous forest? 
+
+Below, we construct rarefaction curves standardized by the number of individuals comparing the continuous forest in Biological Dynamics of Forest Fragments Project (BDFFP) (2°25'13"S, 59°50'42"W) and Balbina Hydroelectric Reservoir (1°35'15"S, 59°42'39"W).
+
+```{r, output = FALSE}
+# Importing BDFFP continuous forest data
+PDBFF_comm <- read.csv("pdbff_data.csv")
+
+PDBFF_CF <- PDBFF_comm %>%
+  group_by(species_CBRO_2021) %>%
+  summarise(n = sum(band), .groups = "drop") %>%
+  pivot_wider(
+    names_from = species_CBRO_2021,
+    values_from = n,
+    values_fill = 0)
+
+PDBFF_CF$site <- "PDBFF_CF"
+PDBFF_CF <- PDBFF_CF[, c(144, 1:143)]
+
+CFs <- bind_rows(PDBFF_CF, Balbina_CF_all)
+CFs[is.na(CFs)] <- 0
+rownames(CFs) <- CFs$site
+```
+
+### Constructing the rarefaction curves {.unnumbered}
+```{r, echo = FALSE}
+CFs_iNEXT <- list(
+  PDBFF   = as.numeric(PDBFF_CF[1, -1]),
+  Balbina = as.numeric(Balbina_CF_all[1, -1]))
+
+n <- sapply(CFs_iNEXT, sum)  # Number of individuals in PDBFF and Balbina
+endpoint_min <- 2 * min(n)   # Endpoint = double the Balbina sample size
+
+# PDBFF rarefied to double Balbina's number of individuals
+out <- iNEXT(CFs_iNEXT, q = 0, datatype = "abundance",
+             endpoint = endpoint_min,
+             nboot = 1000)
+table <- out$iNextEst$size_based
+
+y <- out$iNextEst$size_based
+z <- y[which(y$Method != "Observed"), ]
+
+z$Assemblage = factor(z$Assemblage,
+                      levels = unique(z$Assemblage))
+
+# Plotting the results
+iNEXT_plot_2xBalbina <-
+  ggplot(data = z,
+         aes(x = m, y = qD,
+             colour = Assemblage,
+             fill = Assemblage,
+             linetype = Method)) +
+  labs(y = "Number of species",
+       x = "Number of individuals") +
+  scale_colour_manual(values = c("PDBFF" = "#D4A72C", "Balbina" = "#2C7FB8"),
+                      labels = c("PDBFF" = "BDFFP", "Balbina" = "Balbina")) +
+  scale_fill_manual(values = c("PDBFF" = "#D4A72C", "Balbina" = "#2C7FB8"),
+                    labels = c("PDBFF" = "BDFFP", "Balbina" = "Balbina")) +
+  scale_linetype_manual(values = c("Rarefaction" = "solid",
+                                   "Extrapolation" = "dashed")) +
+  geom_ribbon(aes(ymin = qD.LCL, ymax = qD.UCL),
+              colour = NA, alpha = 0.30,
+              show.legend = FALSE) +
+  geom_line(size = 1.3) +
+  scale_y_continuous(breaks = seq(0, 120, by = 30)) +
+  scale_x_continuous(breaks = c(seq(0, 2500, by = 500), 2850)) +
+  theme_bw(base_size = 16) +
+  theme(panel.grid = element_blank(),
+        panel.border = element_rect(colour = "black"),
+        axis.title = element_text(colour = "black", face = "bold"),
+        axis.text = element_text(colour = "black"),
+        axis.ticks = element_line(colour = "black", size = 0.25),
+        plot.margin = margin(0.5, 1.5, 0.5, 1.5, "cm"),
+        legend.position = c(0.80, 0.30))
+iNEXT_plot_2xBalbina
+
+# Clean up objects no longer needed
+rm(Balbina_CF_all, CFs, PDBFF_CF, endpoint_min, n, CF_Srichness, PDBFF_comm)
+
+# Saving plot
+ggsave("iNEXT_Balbina_PDBFF.png",
+       plot = iNEXT_plot_2xBalbina,
+       width = 18, height = 12,
+       units = "cm", dpi = 900)
+```
+
+## 3. Step 2: Estimate initial richness (S₀) {.unnumbered}
+Below, we will estimate the number of bird species on Balbina islands immediately after the isolation using data from BDFFP as a reference.
+
+```{r}
+# Estimate initial species richness (S0) from PDBFF data
+# (Ferraz et al., 2003) Rates of species loss from Amazonian forest
+# fragments. Table 1.
+
+# SAR from PDBFF (before isolation) 
+a <- c(2.8, 1.6, 1.8, 1.1, 1.6, 13, 11.2, 10.7, 11, 98.1, 101.2)
+s <- c(90, 73, 86, 84, 82, 85, 101, 92, 89, 115, 111)
+
+m0 <- lm(log10(s) ~ log10(a))
+summary(m0)
+
+10^(coef(m0)[1])  # c value of the BDFFP SAR
+coef(m0)[2]       # z value of the BDFFP SAR
+
+# Predict S0 for Balbina islands 
+data_debt <- data.frame(a = round(Balbina_islands$area, 2))
+colnames(data_debt)[1] <- "a"
+rownames(data_debt) <- Balbina_islands$Ilha_Ano
+
+# Use the BDFFP SAR (sampled before isolation) to predict richness in areas
+# of the same size as the islands, before they were isolated
+data_debt$s_prevista <- 10^(predict(m0, newdata = data.frame(a = data_debt$a)))
+
+# Plot S0
+plot(log10(a), log10(s),
+     xlab = "log10(Area)",
+     ylab = "log10(Species richness)",
+     main = "S0 for Balbina islands")
+
+abline(m0)
+
+points(log10(data_debt$a[seq(1, 82, by = 6)]),
+       log10(data_debt$s_prevista[seq(1, 82, by = 6)]),
+       pch = 19, cex = 1.5, col = "blue")
+
+text(log10(data_debt$a[seq(1, 82, by = 6)]),
+     log10(data_debt$s_prevista[seq(1, 82, by = 6)]),
+     labels = paste(round(data_debt$s[seq(1, 82, by = 6)]), "species"),
+     pos = 3, col = "blue")
+
+text(log10(data_debt$a[seq(1, 82, by = 6)]),
+     log10(data_debt$s_prevista[seq(1, 82, by = 6)]),
+     labels = paste(round(data_debt$a[seq(1, 82, by = 6)]), "ha"),
+     pos = 1, col = "red")
+
+# Summary of predicted S0
+mean(data_debt$s_prevista)
+sd(data_debt$s_prevista)
+range(data_debt$s_prevista)
+```
+
+## 4. Step 3: Species richness per sampling period {.unnumbered}
+Below, we will calculate the number of bird species on the islands per sampling period
+
+```{r}
+data_debt$site <- rownames(data_debt)
+Balbina_islands$site <- Balbina_islands$Ilha_Ano
+
+data_debt <- data_debt[, c(3, 1:2)]
+data_debt <- data_debt %>%
+  left_join(Balbina_islands %>% dplyr::select(site, obs.richness),
+            by = "site")
+data_debt <- data_debt %>%
+  left_join(Balbina_islands %>% dplyr::select(site, t),
+            by = "site")
+data_debt <- data_debt %>%
+  left_join(Balbina_islands %>% dplyr::select(site, t_period),
+            by = "site")
+data_debt <- data_debt %>%
+  left_join(Balbina_islands %>% dplyr::select(site, Ano),
+            by = "site")
+data_debt$Ano[1:19] <- 2010  # Dataset 1 data treated as one period
+data_debt$Ano <- as.factor(data_debt$Ano)
+
+# Richness summary per year
+means <- tapply(data_debt$obs.richness, data_debt$Ano,
+                mean, na.rm = TRUE)
+means
+
+ranges <- tapply(data_debt$obs.richness, data_debt$Ano,
+                 range, na.rm = TRUE)
+ranges
+
+sds <- tapply(data_debt$obs.richness, data_debt$Ano,
+              sd, na.rm = TRUE)
+sds
+
+# Plot
+years_sp_plot <-
+  ggplot(mapping = aes(x = Ano, y = obs.richness),
+         data = data_debt) +
+  labs(x = "Sampling year", y = "Number of species") +
+  geom_boxplot(outliers = FALSE) +
+  scale_x_discrete(
+    labels = c("2010" = "2010", "2015" = "2015",
+               "2016" = "2016", "2023" = "2023",
+               "2024" = "2024")) +
+  scale_y_continuous(breaks = seq(0, max(data_debt$obs.richness), by = 10)) +
+  geom_point(position = position_jitter(), size = 3, alpha = 0.3) +
+  stat_summary(fun = mean, geom = "point",
+               size = 4, color = "red") +
+  theme_bw(base_size = 16) +
+  theme(panel.grid = element_blank(),
+        panel.border = element_rect(colour = "black"),
+        axis.title = element_text(colour = "black", face = "bold"),
+        axis.text = element_text(colour = "black"),
+        axis.ticks = element_line(colour = "black", size = 0.25),
+        plot.margin = margin(0.5, 1.5, 0.5, 1.5, "cm"),
+        legend.position = "bottom")
+years_sp_plot
+
+ggsave("years_sp.png",
+       plot = years_sp_plot,
+       width = 14, height = 10,
+       units = "cm", dpi = 900)
+```
+
+## 5. Step 4: Extinction debt model (negative exponential) {.unnumbered}
+
+```{r}
+# Fit the extinction debt model
+
+# Initial SAR (starting values)
+Balbina_m1 <- subset(data_debt, data_debt$obs.richness > 0)  # two islands have 0 species
+m1 <- lm(log10(obs.richness) ~ log10(a), data = Balbina_m1)
+summary(m1)
+
+cc <- 10^(coef(m1)[1])  # c value across all 5 periods
+zz <- coef(m1)[2]       # z value across all 5 periods
+
+colnames(data_debt)[2] <- "A"
+data_debt$ilhas <- sub("(_[A-Za-z])?_[0-9]{4}$", "", data_debt$site)
+
+#### Negative exponential model ####
+# S(t,A) = c*A^z + (S0 - c*A^z) * exp(-t / (k0 * A^alpha))
+#
+# S(t,A) : observed richness at time t
+# c*A^z  : number of species at equilibrium
+# S0     : number of species before isolation
+# t      : time since isolation
+# k0     : relaxation time constant
+# alpha  : scaling exponent of relaxation time with area; indicates how the
+#          speed at which the extinction debt is paid changes with island
+#          size. Halley et al. (2016) use alpha ~ 0.5
+debt_ne <- nlme(
+  obs.richness ~ c * A^z + (s_prevista - c * A^z) * exp(-t / (k0 * A^alpha)),
+  data = data_debt,
+  fixed = c + z + k0 + alpha ~ 1,
+  random = k0 ~ 1 | ilhas,
+  correlation = corCAR1(form = ~ t | ilhas),
+  start = c(cc, zz, 10, 0.52),
+  control = nlmeControl(maxIter = 500, msMaxIter = 500))
+
+summary(debt_ne)
+intervals(debt_ne, which = "fixed")
+```
+
+## 6.  Model outputs and figures {.unnumbered}
+
+```{r}
+
+# Prediction functions
+# Predicted richness at time t and area A (S0 must be given;
+# here it is derived from the PDBFF SAR)
+calc_S0 <- function(A) {
+  10^predict(m0, newdata = data.frame(a = A))}
+
+coefs <- fixef(debt_ne)
+S_pred <- function(A, t, S0,
+                   c = coefs["c"],
+                   z = coefs["z"],
+                   k0 = coefs["k0"],
+                   alpha = coefs["alpha"]) {
+  c * A^z + (S0 - c * A^z) * exp(-t / (k0 * A^alpha))
+}
+
+# Test with 12.64 ha
+S_pred(A = 12.64, t = 40, S0 = calc_S0(A = 12.64))
+
+
+# Model fit (41 islands)
+# Pseudo-R2
+y_obs <- fitted(debt_ne) + residuals(debt_ne)
+R2 <- 1 - sum(residuals(debt_ne)^2) /
+  sum((y_obs - mean(y_obs))^2)
+R2  # 0.67
+
+# Fixed-effect coefficients
+c_coef     <- coefs["c"]
+z_coef     <- coefs["z"]
+k0_coef    <- coefs["k0"]
+alpha_coef <- coefs["alpha"]
+
+# Island-specific k0 (fixed effect + island-level random effect)
+coef_por_ilha <- coef(debt_ne) %>%
+  rownames_to_column("ilhas") %>%
+  dplyr::select(ilhas, k0)
+
+# Island-specific parameters
+ilha_params <- data_debt %>%
+  group_by(ilhas) %>%
+  summarise(
+    A = last(A),
+    s_prevista = mean(s_prevista),
+    .groups = "drop"
+  ) %>%
+  left_join(coef_por_ilha, by = "ilhas") %>%
+  rename(k0_ilha = k0) %>%
+  mutate(
+    k_ilha = k0_ilha * A^alpha_coef,
+    t_half_life = k_ilha * log(2))
+
+
+# Extinction debt paid (%)
+# debt_paid = (S_0 - S_2027) / (S_0 - S_eq) * 100
+richness_2027 <- ilha_params %>%
+  mutate(S_eq = c_coef * A^z_coef,
+         S_pred_2027 = S_eq +
+           (s_prevista - S_eq) * exp(-40 / k_ilha)) %>%
+  dplyr::select(ilhas, A, s_prevista, k_ilha, S_eq, S_pred_2027)
+print(richness_2027)
+
+debt_paid <- (richness_2027$s_prevista - richness_2027$S_pred_2027) /
+  (richness_2027$s_prevista - richness_2027$S_eq) * 100
+
+paste0("We estimate that an island of ", richness_2027$A,
+       " ha has already paid off ", round(debt_paid),
+       "% of its extinction debt after ", 2027 - 1987,
+       " years of isolation.")
+
+# Plot: debt paid vs island area
+plot(debt_paid ~ log10(richness_2027$A),
+     main = "Paid extinction debt over 40 years of island creation",
+     xlab = "Island area (ha)",
+     ylab = "Extinction debt paid (%)",
+     xaxt = "n",
+     las = 1,
+     pch = 21, col = "black", bg = "lightgrey", cex = 1.2) +
+  axis(1,
+       at = log10(c(1, 10, 100, 1000)),
+       labels = c(1, 10, 100, 1000)) +
+  abline(v = log10(c(1, 10, 100, 1000)),
+         lty = "dashed", col = "lightgrey")
+
+
+# Half-life
+# Mean half-life across islands
+cat("Mean half-life between islands:",
+    mean(ilha_params$t_half_life), "\n")
+max(ilha_params$t_half_life)
+min(ilha_params$t_half_life)
+
+t_half_ilhas <- ilha_params %>%
+  dplyr::select(ilhas, A, k0_ilha, k_ilha, t_half_life)
+print(t_half_ilhas)
+
+# Half-life for a given area
+estimar_meia_vida <- function(A) {
+  k <- k0_coef * A^alpha_coef
+  t_half <- k * log(2)
+  data.frame(A = A, k = k, t_half_life = t_half)}
+
+estimar_meia_vida(100)
+
+
+# Relaxation curves by island
+t_seq <- seq(0, 50, length.out = 200)
+
+curvas <- ilha_params %>%
+  crossing(t = t_seq) %>%
+  mutate(S_eq = c_coef * A^z_coef,
+         S_pred = S_eq + (s_prevista - S_eq) * exp(-t / k_ilha))
+
+biogeograp_model_plot <-
+  ggplot() +
+  geom_line(data = curvas,
+            aes(x = t, y = S_pred, group = ilhas, colour = A),
+            linewidth = 1) +
+  geom_point(
+    data = data_debt,
+    aes(x = t, y = obs.richness, colour = A),
+    size = 2, alpha = 0.6,
+    position = position_jitter(width = 2, height = 0)) +
+  scale_x_continuous(n.breaks = 10,
+                     expand = c(0, 0)) +
+  scale_y_continuous(n.breaks = 10) +
+  scale_colour_viridis_c(name = "Island area (ha)") +
+  labs(x = "Time since isolation (years)",
+       y = "Number of species", tag = "(a)") +
+  theme_bw(base_size = 16) +
+  theme(panel.grid = element_blank(),
+        panel.border = element_rect(colour = "black"),
+        axis.title = element_text(colour = "black"),
+        axis.text = element_text(colour = "black"),
+        axis.ticks = element_line(colour = "black", size = 0.25),
+        plot.margin = margin(0.5, 1.5, 0.5, 1.5, "cm"),
+        legend.position = c(0.98, 0.98),
+        legend.justification = c("right", "top"),
+        legend.title = element_text(size = 10, face = "bold"),
+        legend.text = element_text(size = 10))
+biogeograp_model_plot
+
+ggsave("biogeograp_model.png",
+       plot = biogeograp_model_plot,
+       width = 18,
+       height = 10,
+       units = "cm",
+       dpi = 900)
+
+
+# Relaxation curves with reference areas
+# Reference values for area
+areas_ref <- c(1, 10, 100, 1000)
+s_prevista_ref <- 10^(predict(m0, newdata = data.frame(a = areas_ref)))
+
+# Predicted curves
+curvas_ref <- expand.grid(A = areas_ref, t = t_seq) %>%
+  mutate(
+    S_eq   = c_coef * A^z_coef,
+    k      = k0_coef * A^alpha_coef,
+    S_pred = S_eq + (s_prevista_ref - S_eq) * exp(-t / k),
+    A = factor(A, levels = areas_ref))
+
+biogeograp_model_plot_ref <-
+  ggplot() +
+  geom_line(data = curvas,
+            aes(x = t, y = S_pred, group = ilhas),
+            colour = "grey85", linewidth = 0.4) +
+  # geom_point(data = data_debt, aes(x = t, y = obs.richness),
+  #           colour = "black", size = 2, alpha = 0.4) +
+  geom_line(data = curvas_ref,
+            aes(x = t, y = S_pred, group = A, colour = A),
+            linewidth = 1) +
+  scale_x_continuous(n.breaks = 10,
+                     expand = c(0, 0)) +
+  scale_y_continuous(n.breaks = 10) +
+  scale_colour_viridis_d(name = "Island area (ha)") +
+  labs(x = "Time since isolation (years)",
+       y = "Number of species", tag = "(b)") +
+  theme_bw(base_size = 16) +
+  theme(panel.grid = element_blank(),
+        panel.border = element_rect(colour = "black"),
+        axis.title = element_text(colour = "black"),
+        axis.text = element_text(colour = "black"),
+        axis.ticks = element_line(colour = "black", size = 0.25),
+        plot.margin = margin(0.5, 1.5, 0.5, 1.5, "cm"),
+        legend.position = c(0.98, 0.98),
+        legend.justification = c("right", "top"),
+        legend.title = element_text(size = 10, face = "bold"),
+        legend.text = element_text(size = 10))
+biogeograp_model_plot_ref
+
+ggsave("biogeograp_model_reference.png",
+       plot = biogeograp_model_plot_ref,
+       width = 18,
+       height = 10,
+       units = "cm",
+       dpi = 900)
+
+# Combined figure (a) + (b)
+plot_final <- biogeograp_model_plot / biogeograp_model_plot_ref
+
+ggsave("model_biog_final.pdf",
+       plot_final,
+       width = 18,
+       height = 10 * 2,
+       units = "cm",
+       dpi = 900)
+```
+
+## 7. Generalized linear models (GLMs) {.unnumbered}
+
+```{r}
+# Test three models with different distributions
+# (Gaussian, Poisson and negative binomial)
+
+# Candidate models
+mod_gaussian <- glm(
+  obs.richness ~ area * t,
+  data = Balbina_islands,
+  family = gaussian(link = "identity"))
+summary(mod_gaussian)
+
+mod_poisson <- glm(
+  obs.richness ~ area * t,
+  data = Balbina_islands,
+  family = poisson(link = "log"))
+summary(mod_poisson)
+
+mod_negbin <- glm.nb(
+  obs.richness ~ area * t,
+  data = Balbina_islands)
+summary(mod_negbin)
+
+# The negative binomial model had the lowest AIC of the three, suggesting
+# the best balance between fit and complexity among the candidates.
+# Model fit still needs to be checked:
+
+# Residual diagnostics (DHARMa)
+res_nb <- simulateResiduals(mod_negbin)
+
+plot(res_nb)
+testDispersion(res_nb)     # 0.93; p = 0.98: no evidence of abnormal dispersion
+testZeroInflation(res_nb)  # ratio = 1.76; p = 0.65: no evidence of excess zeros
+# No problems with dispersion or excess zeros
+
+# Model selection (MuMIn)
+options(na.action = "na.fail")
+
+global_nb <- glm.nb(
+  obs.richness ~ area * t,
+  data = Balbina_islands)
+summary(global_nb)  # interaction not significant (p = 0.20)
+
+modelos_nb <- dredge(global_nb)
+modelos_nb  # best model was the additive one
+
+sw(modelos_nb)
+
+# Best model (additive)
+mod_aditivo <- glm.nb(
+  obs.richness ~ area + t,
+  data = Balbina_islands)
+
+summary(mod_aditivo)
+confint(mod_aditivo)
+
+summary(Balbina_islands$t)
+summary(Balbina_islands$area)
+
+MuMIn::sw(modelos_nb)
+```
+
+## 8. Species–area relationships (SARs) per year {.unnumbered}
+
+```{r}
+# Linear models: richness x area for each year
+
+# 2010
+mod_2010 <- lm(log10(obs.richness) ~ log10(area),
+               data = Balbina_islands[c(1:19), ])
+summary(mod_2010)  # intercept = 0.21180, slope = 0.44438, p < 0.001
+
+plot_2010 <-
+  ggplot(Balbina_islands[c(1:19), ], aes(x = log10(area), y = log10(obs.richness))) +
+  geom_smooth(method = "lm", color = "#000000", fill = "#969696", alpha = 0.4) +
+  geom_point(size = 3, shape = 16, alpha = 0.6) +
+  labs(y = "Number of observed species (log10)",
+       x = "Island area (ha) (log10)",
+       title = "2010") +
+  scale_y_continuous(limits = c(0, 2),
+                     breaks = seq(0, 2, 0.5)) +
+  annotate("text", x = 0.4, y = 1.9,
+           hjust = 0, vjust = 0, size = 3,
+           parse = T,
+           label = as.character(expression(italic() * "a = 0.211; b = 0.448; p-value < 0.001"))) +
+  theme_bw(base_size = 16) +
+  theme(panel.grid = element_blank(),
+        panel.border = element_rect(colour = "black"),
+        axis.title = element_text(colour = "black"),
+        axis.text = element_text(colour = "black"),
+        axis.ticks = element_line(colour = "black", size = 0.25),
+        plot.margin = margin(0.5, 1.5, 0.5, 1.5, "cm"))
+plot_2010
+
+
+# 2015
+mod_2015 <- lm(log10(obs.richness) ~ log10(area),
+               data = Balbina_islands[Balbina_islands$Ano == 2015, ])
+summary(mod_2015)  # intercept = 0.49711, slope = 0.27479, p < 0.001
+
+plot_2015 <-
+  ggplot(Balbina_islands[Balbina_islands$Ano == 2015, ], aes(x = log10(area), y = log10(obs.richness))) +
+  geom_smooth(method = "lm", color = "#000000", fill = "#969696", alpha = 0.4) +
+  geom_point(size = 2, shape = 16, alpha = 0.6) +
+  labs(y = "Number of observed species (log10)",
+       x = "Island area (ha) (log10)",
+       title = "2015") +
+  scale_y_continuous(limits = c(0, 2),
+                     breaks = seq(0, 2, 0.5)) +
+  annotate("text", x = -0.2, y = 1.9,
+           hjust = 0, vjust = 0, size = 3,
+           parse = T,
+           label = as.character(expression(italic() * "a = 0.497; b = 0.275; p-value < 0.001"))) +
+  theme_bw(base_size = 16) +
+  theme(panel.grid = element_blank(),
+        panel.border = element_rect(colour = "black"),
+        axis.title = element_text(colour = "black"),
+        axis.text = element_text(colour = "black"),
+        axis.ticks = element_line(colour = "black", size = 0.25),
+        plot.margin = margin(0.5, 1.5, 0.5, 1.5, "cm"))
+plot_2015
+
+
+# 2016
+mod_2016 <- lm(log10(obs.richness) ~ log10(area),
+               data = Balbina_islands[Balbina_islands$Ano == 2016, ])
+summary(mod_2016)  # intercept = 0.4980, slope = 0.2697, p < 0.001
+
+plot_2016 <-
+  ggplot(Balbina_islands[Balbina_islands$Ano == 2016, ], aes(x = log10(area), y = log10(obs.richness))) +
+  geom_smooth(method = "lm", color = "#000000", fill = "#969696", alpha = 0.4) +
+  geom_point(size = 2, shape = 16, alpha = 0.6) +
+  labs(y = "Number of observed species (log10)",
+       x = "Island area (ha) (log10)",
+       title = "2016") +
+  scale_y_continuous(limits = c(0, 2),
+                     breaks = seq(0, 2, 0.5)) +
+  annotate("text", x = -0.2, y = 1.9,
+           hjust = 0, vjust = 0, size = 3,
+           parse = T,
+           label = as.character(expression(italic() * "a = 0.498; b = 0.269; p-value < 0.001"))) +
+  theme_bw(base_size = 16) +
+  theme(panel.grid = element_blank(),
+        panel.border = element_rect(colour = "black"),
+        axis.title = element_text(colour = "black"),
+        axis.text = element_text(colour = "black"),
+        axis.ticks = element_line(colour = "black", size = 0.25),
+        plot.margin = margin(0.5, 1.5, 0.5, 1.5, "cm"))
+plot_2016
+
+
+# 2023
+mod_2023 <- lm(log10(obs.richness) ~ log10(area),
+               data = Balbina_islands[Balbina_islands$Ano == 2023, ])
+summary(mod_2023)  # intercept = 0.46375, slope = 0.23354, p < 0.001
+
+plot_2023 <-
+  ggplot(Balbina_islands[Balbina_islands$Ano == 2023, ], aes(x = log10(area), y = log10(obs.richness))) +
+  geom_smooth(method = "lm", color = "#000000", fill = "#969696", alpha = 0.4) +
+  geom_point(size = 2, shape = 16, alpha = 0.6) +
+  labs(y = "Number of observed species (log10)",
+       x = "Island area (ha) (log10)",
+       title = "2023") +
+  scale_y_continuous(limits = c(0, 2),
+                     breaks = seq(0, 2, 0.5)) +
+  annotate("text", x = -0.2, y = 1.9,
+           hjust = 0, vjust = 0, size = 3,
+           parse = T,
+           label = as.character(expression(italic() * "a = 0.464; b = 0.233; p-value < 0.001"))) +
+  theme_bw(base_size = 16) +
+  theme(panel.grid = element_blank(),
+        panel.border = element_rect(colour = "black"),
+        axis.title = element_text(colour = "black"),
+        axis.text = element_text(colour = "black"),
+        axis.ticks = element_line(colour = "black", size = 0.25),
+        plot.margin = margin(0.5, 1.5, 0.5, 1.5, "cm"))
+plot_2023
+
+
+# 2024
+data_2024 <- Balbina_islands[Balbina_islands$Ano == 2024, ]
+data_2024 <- data_2024[-c(4, 9), ]  # drop Arrepiado and Formiga (zero species)
+
+mod_2024 <- lm(log10(obs.richness) ~ log10(area),
+               data = data_2024)
+summary(mod_2024)  # intercept = 0.35472, slope = 0.28974, p < 0.001
+
+plot_2024 <-
+  ggplot(data_2024, aes(x = log10(area), y = log10(obs.richness))) +
+  geom_smooth(method = "lm", color = "#000000", fill = "#969696", alpha = 0.4) +
+  geom_point(size = 2, shape = 16, alpha = 0.6) +
+  labs(y = "Number of observed species (log10)",
+       x = "Island area (ha) (log10)",
+       title = "2024") +
+  scale_y_continuous(limits = c(0, 2),
+                     breaks = seq(0, 2, 0.5)) +
+  annotate("text", x = -0.1, y = 1.9,
+           hjust = 0, vjust = 0, size = 3,
+           parse = T,
+           label = as.character(expression(italic() * "a = 0.355; b = 0.289; p-value < 0.001"))) +
+  theme_bw(base_size = 16) +
+  theme(panel.grid = element_blank(),
+        panel.border = element_rect(colour = "black"),
+        axis.title = element_text(colour = "black"),
+        axis.text = element_text(colour = "black"),
+        axis.ticks = element_line(colour = "black", size = 0.25),
+        plot.margin = margin(0.5, 1.5, 0.5, 1.5, "cm"))
+plot_2024
+
+
+# Panel with all yearly SARs 
+plots <- list(plot_2010, plot_2015, plot_2016, plot_2023, plot_2024)
+final <- wrap_plots(plots, ncol = 5)
+ggsave("SARs.pdf", final, width = 26, height = 5)
+
+
+# All SARs in one plot
+d_2010 <- Balbina_islands[1:19, ]
+d_2010$Ano <- 2010  
+
+d_all <- rbind(
+  d_2010[, c("area", "obs.richness", "Ano")],
+  Balbina_islands[Balbina_islands$Ano %in% c(2015, 2016, 2023), c("area", "obs.richness", "Ano")],
+  data_2024[, c("area", "obs.richness", "Ano")]  # already without zero-richness islands
+)
+d_all$Ano <- factor(d_all$Ano)
+
+anos <- c("2010", "2015", "2016", "2023", "2024")
+cores_vir <- setNames(viridis::viridis(5, option = "D", end = 0.9), anos)
+
+# Slope (z) per year, used in the legend labels
+slopes <- d_all %>%
+  filter(obs.richness > 0, area > 0) %>%
+  group_by(Ano) %>%
+  summarise(slope = coef(lm(log10(obs.richness) ~ log10(area)))[2],
+            .groups = "drop")
+
+rotulos <- setNames(sprintf("%s (z = %.2f)", slopes$Ano, slopes$slope),
+                    slopes$Ano)
+
+plot_SAR <-
+  ggplot(d_all, aes(x = log10(area), y = log10(obs.richness),
+                    color = Ano, fill = Ano)) +
+  geom_smooth(method = "lm", alpha = 0.10, linewidth = 1.3) +  # transparent CI, thicker line
+  geom_point(size = 2, shape = 16, alpha = 0.30) +             # transparent points
+  scale_color_manual(values = cores_vir, labels = rotulos) +
+  scale_fill_manual(values = cores_vir, labels = rotulos) +
+  scale_y_continuous(limits = c(0, 2),
+                     breaks = seq(0, 2, 0.5),
+                     expand = c(0, 0)) +
+  labs(y = "Number of observed species (log10)",
+       x = "Island area (ha) (log10)",
+       color = "Year", fill = "Year") +
+  theme_bw(base_size = 16) +
+  theme(panel.grid = element_blank(),
+        panel.border = element_rect(colour = "black"),
+        axis.title = element_text(colour = "black"),
+        axis.text = element_text(colour = "black"),
+        axis.ticks = element_line(colour = "black", linewidth = 0.25),
+        legend.position = c(0.02, 0.98),
+        legend.justification = c(0, 1),
+        legend.background = element_blank(),
+        plot.margin = margin(0.5, 1.5, 0.5, 1.5, "cm"))
+plot_SAR
+
+ggsave("SARs_all_years.png", plot_SAR, width = 8, height = 6)
+
+
+# Coefficient plots
+# Coefficients and CIs for each yearly model
+modelos <- list("2010" = mod_2010, "2015" = mod_2015, "2016" = mod_2016,
+                "2023" = mod_2023, "2024" = mod_2024)
+
+coefs <- do.call(rbind, lapply(names(modelos), function(ano) {
+  m  <- modelos[[ano]]
+  ci <- confint(m)
+  data.frame(Ano       = ano,
+             termo     = c("Intercept", "Slope"),
+             estimate  = coef(m),
+             lower     = ci[, 1],
+             upper     = ci[, 2],
+             row.names = NULL)
+}))
+
+coefs$Ano <- factor(coefs$Ano, levels = rev(anos))  # 2010 at the top
+
+# Coefficient plot function (color by year)
+coef_plot <- function(dados, xlab, mostrar_anos = TRUE) {
+  ggplot(dados, aes(x = estimate, y = Ano, color = Ano)) +
+    geom_vline(xintercept = 0, linetype = "dashed", colour = "grey50") +
+    geom_errorbar(aes(xmin = lower, xmax = upper),
+                  orientation = "y", width = 0.15, linewidth = 0.7) +
+    geom_point(size = 3.5, shape = 16) +
+    scale_color_manual(values = cores_vir, guide = "none") +
+    labs(x = xlab, y = if (mostrar_anos) "Year" else NULL) +
+    theme_bw(base_size = 16) +
+    theme(panel.grid = element_blank(),
+          panel.border = element_rect(colour = "black"),
+          axis.title = element_text(colour = "black"),
+          axis.text = element_text(colour = "black"),
+          axis.ticks = element_line(colour = "black", linewidth = 0.25),
+          plot.margin = margin(0.5, 0.5, 0.5, 0.5, "cm"))
+}
+
+p_int   <- coef_plot(subset(coefs, termo == "Intercept"), "Intercept (a)")
+p_slope <- coef_plot(subset(coefs, termo == "Slope"),     "Slope (z)")
+
+# Combine intercept and slope plots
+final_coef <- (p_int | p_slope) + plot_annotation(tag_levels = "A")
+final_coef
+
+ggsave("coef_plots_SAR.pdf", final_coef, width = 10, height = 4)
+
+
+# All three panels: SARs + intercepts + slopes
+mg <- theme(plot.margin = margin(0.5, 0.5, 0.5, 0.5, "cm"))
+
+final <- ((plot_SAR + mg) | (p_int + mg) | (p_slope + mg)) +
+  plot_layout(widths = c(1, 1, 1)) +
+  plot_annotation(tag_levels = "A",
+                  theme = theme(plot.tag = element_text(size = 20, face = "bold")))
+
+final
+ggsave("Fig_SARs_coefs.png", final, width = 20, height = 6)
+```
+
+## 9. Summary statistics {.unnumbered}
+
+```{r}
+# Total abundance per island
+Balbina_islands$abundance <- rowSums(Balbina_islands[, c(9:151)])
+sum(Balbina_islands$abundance)      # 3221 ind
+
+# Pooled species totals (added as row 150)
+Balbina_islands[150, 9:151] <- colSums(Balbina_islands[, 9:151])
+View(Balbina_islands)
+sum(Balbina_islands[150, 9:151] > 0)  # 143 spp
+```
+
+## 10. Time required to pay 99% of the extinction debt {.unnumbered}
+
+```{r}
+# When did islands of each size reach 99% of extinction debt payment?
+#
+# debt_paid(t) = (S_0 - S(t)) / (S_0 - S_eq) = 1 - exp(-t / k)
+# Solving for t when debt_paid = 0.99:  t_99 = -k * log(1 - 0.99)
+p_debito <- 0.99
+t_isolamento <- 1987  # year the reservoir formed (same as in 2027 - 1987)
+
+richness_t99 <- ilha_params %>%
+  mutate(S_eq    = c_coef * A^z_coef,
+         t_99    = -k_ilha * log(1 - p_debito),  # years since isolation
+         ano_99  = t_isolamento + t_99,          # calendar year
+         S_t99   = S_eq + (s_prevista - S_eq) * exp(-t_99 / k_ilha)) %>%
+  dplyr::select(ilhas, A, s_prevista, k_ilha, S_eq, S_t99, t_99, ano_99) %>%
+  arrange(A)
+print(richness_t99)
+
+# Check: debt paid at t_99 should be 99%
+(richness_t99$s_prevista - richness_t99$S_t99) /
+  (richness_t99$s_prevista - richness_t99$S_eq) * 100
+
+paste0("We estimate that an island of ", round(richness_t99$A, 2),
+       " ha will have paid off 99% of its extinction debt after ",
+       round(richness_t99$t_99), " years of isolation (year ",
+       round(richness_t99$ano_99), ").")
+
+# Plot: time to 99% vs island area
+plot(richness_t99$t_99 ~ log10(richness_t99$A),
+     main = "Time to pay 99% of the extinction debt",
+     xlab = "Island area (ha)",
+     ylab = "Time since isolation (years)",
+     xaxt = "n",
+     las = 1,
+     pch = 21, col = "black", bg = "lightgrey", cex = 1.2) +
+  axis(1,
+       at = log10(c(1, 10, 100, 1000)),
+       labels = c(1, 10, 100, 1000)) +
+  abline(v = log10(c(1, 10, 100, 1000)),
+         lty = "dashed", col = "lightgrey")
+```
