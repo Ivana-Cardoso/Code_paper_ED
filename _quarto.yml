@@ -1,5 +1,6 @@
 project:
   type: book
+  output-dir: docs
 
 book:
   title: "Unravelling four decades of debt-driven extinctions on reservoir forest islands in Central Amazonia"
